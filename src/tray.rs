@@ -412,6 +412,10 @@ fn watch_service(pid: u32) {
     if hwnd_raw == 0 {
         return;
     }
+    // A different listener means a different dsh process, and every dsh prints
+    // a fresh token while starting: whatever address is cached belongs to the
+    // process that just went away.
+    app::set_url(None);
     let key = service::process_key(pid);
     app::set_service_pid(pid);
     app::set_service_started(key.map(|key| key.started).unwrap_or(0));
@@ -575,7 +579,14 @@ fn drain_results(hwnd: HWND) {
     for (code, text) in finished {
         match code {
             RESULT_URL => {
-                app::set_url(Some(text));
+                // A tokenless address is what `authenticated_url` falls back to
+                // when the service is down or still booting; caching it would
+                // hand every later click a 401, so it clears the cache instead.
+                if text.ends_with('/') {
+                    app::set_url(None);
+                } else {
+                    app::set_url(Some(text));
+                }
             }
             RESULT_OK | RESULT_ERROR => {
                 app::finish();
@@ -815,15 +826,17 @@ fn open_admin(hwnd: HWND) {
 fn open_ui(hwnd: HWND) {
     let (config, cached) = (app::config(), app::url());
     diag::write("open web ui requested");
-    if let Some(url) = cached {
-        if !service::open_url(&url) {
-            balloon(hwnd, "打开失败", &url, true);
-        }
-        return;
-    }
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let url = service::authenticated_url(&config);
+        // The token rotates with the process, so a cached address is only worth
+        // reusing while the server still accepts it (anything but a 401).
+        let url = match cached {
+            Some(url) if !url.ends_with('/') && service::url_accepted(&url) => url,
+            _ => {
+                app::set_url(None);
+                service::authenticated_url(&config)
+            }
+        };
         if url.ends_with('/') {
             // no tokenised address yet: tell the user instead of opening a 401
             let hwnd = HWND(hwnd_raw as *mut _);

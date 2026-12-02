@@ -515,7 +515,12 @@ pub fn record(ok: bool, message: &str) {
 
 fn resolve_url() -> String {
     if let Some(url) = app::url() {
-        return url;
+        // the token dies with the process that printed it: keep the cached
+        // address only while the server still accepts it
+        if !url.ends_with('/') && service::url_accepted(&url) {
+            return url;
+        }
+        app::set_url(None);
     }
     let config = app::config();
     let url = service::authenticated_url(&config);

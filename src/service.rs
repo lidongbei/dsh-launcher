@@ -1277,4 +1277,66 @@ mod tests {
         );
         assert!(is_same_process(real));
     }
+
+    /// A restart prints a new token, so the address that wins must be the one
+    /// from the newest log — the tray hands it to the browser.
+    #[test]
+    fn the_newest_log_offers_its_token_first() {
+        let dir = scratch_dir("newest-token");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("web-1.out.log"),
+            "dsh web: http://127.0.0.1:3096/?token=oldtoken\n",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        fs::write(
+            dir.join("web-2.out.log"),
+            "dsh web: http://127.0.0.1:3096/?token=newtoken\n",
+        )
+        .unwrap();
+        let config = Config {
+            port: 3096,
+            log_dir: Some(dir.clone()),
+            ..Config::default()
+        };
+        assert_eq!(
+            printed_urls(&config).first().map(String::as_str),
+            Some("http://127.0.0.1:3096/?token=newtoken")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The server rejects the token of the instance that just exited; the tray
+    /// relies on that answer before pestering the browser with a stale address.
+    #[test]
+    fn a_stale_token_is_rejected_while_the_fresh_one_is_accepted() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let request = String::from_utf8_lossy(&buffer).to_string();
+                let status = if request.contains("token=fresh") {
+                    "200 OK"
+                } else {
+                    "401 Unauthorized"
+                };
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                );
+            }
+        });
+        assert!(!url_accepted(&format!(
+            "http://127.0.0.1:{port}/?token=stale"
+        )));
+        assert!(url_accepted(&format!(
+            "http://127.0.0.1:{port}/?token=fresh"
+        )));
+    }
 }
